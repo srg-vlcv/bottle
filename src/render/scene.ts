@@ -1,6 +1,6 @@
 import {
   AdditiveBlending, BoxGeometry, CanvasTexture, Color, DoubleSide, Mesh, MeshBasicMaterial, ShaderMaterial, OrthographicCamera, PlaneGeometry, Raycaster, RingGeometry,
-  Scene, SRGBColorSpace, Sprite, SpriteMaterial, Vector2, Vector3, WebGLRenderer,
+  Frustum, Matrix4, Scene, Sphere, SRGBColorSpace, Sprite, SpriteMaterial, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import type { Board, Move } from '../core/types';
 import { isComplete } from '../core/rules';
@@ -14,6 +14,8 @@ import { chooseLayout } from './layout';
 import { LOCK_H, LOCK_W, drawLock } from './lockArt';
 import { Particles, PK } from './particles';
 import { Stream } from './stream';
+import { BubbleDriver } from './fx/bubbles';
+import { CAMERA, type BubbleDensity } from './fx/config';
 
 const SPACING = 1.32;
 const ROW_GAP = 3.55;
@@ -21,7 +23,7 @@ const LIFT = 0.4;
 /** Бутылка при переливании выходит на передний план, чтобы не пересекаться с соседями. */
 const FRONT_Z = 1.6; // горлышко + радиус ободка (0.4) должны быть впереди передней грани полки (z=0.6): 1.6 − 0.4 > 0.6
 /** Камера чуть сверху — видны поверхность жидкости, горлышки и верх полок. */
-const ELEV = 0.26;
+const ELEV = CAMERA.elev; // одна камера на все бутылки: значение в fx/config.ts
 /** Объект в плоскости z=FRONT_Z кажется ниже на FRONT_Z·tan(ELEV): компенсируем по высоте. */
 const ZC = Math.tan(ELEV);
 
@@ -83,6 +85,11 @@ export class GameScene {
   private readonly camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
   private readonly tweens = new Tweens();
   private readonly raycaster = new Raycaster();
+  private readonly bubbleDriver = new BubbleDriver();
+  private readonly frustum = new Frustum();
+  private readonly viewProj = new Matrix4();
+  private readonly probe = new Sphere();
+  private readonly tmpC = new Vector3();
   private readonly stream = new Stream();
   private readonly particles = new Particles();
   private readonly shadowTex = shadowTexture();
@@ -96,7 +103,7 @@ export class GameScene {
   private pointer: Sprite | null = null;
   private pointerToken = 0;
   private readonly shadowGeo = new PlaneGeometry(1.75, 1.3);
-  private readonly shelfGeo = new BoxGeometry(1, 0.16, 1);
+  private readonly shelfGeo = new BoxGeometry(1, 1, 1); // Масштабируем через scale
   private shelfMat: ShaderMaterial;
   private readonly hintTex = [markerTexture('1', '#ff8a1f'), markerTexture('2', '#2fb463')];
   private views: BottleView[] = [];
@@ -211,7 +218,7 @@ export class GameScene {
 
     for (let i = 0; i < n; i++) {
       const bt = board.bottles[i]!;
-      const v = new BottleView(i, bt.cap, this.palette, this.theme.glassTint, this.theme.bubble);
+      const v = new BottleView(i, bt.cap, this.palette, this.theme.glassTint, this.theme.bubble, this.bubbleDriver);
       const row = Math.floor(i / this.perRow);
       const inRow = Math.min(this.perRow, n - row * this.perRow);
       const col = i - row * this.perRow;
@@ -241,8 +248,8 @@ export class GameScene {
     }
     for (let r = 0; r < this.rows; r++) {
       const shelf = new Mesh(this.shelfGeo, this.shelfMat);
-      shelf.scale.set(this.perRow * SPACING + 0.6, 1, 1.6);
-      shelf.position.set(0, -r * ROW_GAP - 0.09, -0.2); // верх полки чуть ниже дна бутылок: без совпадающих плоскостей
+      shelf.scale.set(this.perRow * SPACING + 0.8, 0.25, 1.6);
+      shelf.position.set(0, -r * ROW_GAP - 0.12, -0.2); // верх полки чуть ниже дна бутылок: без совпадающих плоскостей
       this.scene.add(shelf); this.props.push(shelf);
     }
     this.fit();
@@ -317,6 +324,9 @@ export class GameScene {
     this.refreshLocks(board);
   }
 
+  /** Плотность пузырьков в жидкости: выкл / мало / обычно (системное «уменьшить анимацию» выключает их само). */
+  setBubbleDensity(d: BubbleDensity): void { this.bubbleDriver.setDensity(d); }
+
   setColorblind(on: boolean): void { this.colorblind = on; for (const v of this.views) v.setColorblind(on); }
 
   /** Сдвиг содержимого по вертикали (доля высоты экрана): в меню бутылки поднимаются выше кнопок. */
@@ -342,9 +352,11 @@ export class GameScene {
     const w = Math.max(1, this.container.clientWidth), h = Math.max(1, this.container.clientHeight);
     const aspect = w / h;
     const contentW = this.perRow * SPACING + 0.8;
-    const contentH = ((this.rows - 1) * ROW_GAP + B.H + 0.6) * Math.cos(ELEV) + 1.0 * Math.sin(ELEV);
-    const viewH = Math.max(contentH / 0.8, contentW / aspect / 0.94); // 0.8 — доля высоты между верхней и нижней панелями
-    const cy = -((this.rows - 1) * ROW_GAP) / 2 + B.H / 2;
+    // +B.H*0.85: запас над верхним рядом для анимации переливания (наклонённая бутылка поднимается на ~B.H)
+    const pourHead = B.H * 0.85;
+    const contentH = ((this.rows - 1) * ROW_GAP + B.H + pourHead + 0.6) * Math.cos(ELEV) + 1.0 * Math.sin(ELEV);
+    const viewH = Math.max(contentH / 0.84, contentW / aspect / 0.94); // 0.84 — доля высоты (HUD занимает 16%)
+    const cy = -((this.rows - 1) * ROW_GAP) / 2 + B.H / 2 + pourHead / 2;
     this.camera.left = (-viewH * aspect) / 2; this.camera.right = (viewH * aspect) / 2;
     this.camera.top = viewH / 2; this.camera.bottom = -viewH / 2;
     const target = this.target.set(-viewH * aspect * this.shiftX, cy - viewH * (0.02 + this.shift), 0);
@@ -621,10 +633,16 @@ export class GameScene {
   // ---------- цикл ----------
   private loop = (now: number): void => {
     this.raf = requestAnimationFrame(this.loop);
+    if (document.hidden) { this.last = now; return; } // приложение в фоне: не считаем и не рисуем (анимации не «накапливаются»)
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now; this.time += dt;
     this.tweens.update(dt);
-    for (const v of this.views) v.update(dt, this.time);
+    this.camera.updateMatrixWorld();
+    this.frustum.setFromProjectionMatrix(this.viewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+    for (const v of this.views) {
+      this.probe.set(this.tmpC.set(v.root.position.x, v.root.position.y + B.H / 2, v.root.position.z), B.H * 0.62);
+      v.update(dt, this.time, this.frustum.intersectsSphere(this.probe));
+    }
     // Тень бутылки гаснет, когда бутылка далеко от своего места на полке.
     for (let i = 0; i < this.views.length; i++) {
       const rp = this.rest[i]!, pp = this.views[i]!.root.position;
@@ -670,6 +688,7 @@ export class GameScene {
     this.stream.dispose(); this.particles.dispose(); this.ambient.dispose();
     this.shadowTex.dispose(); this.glowTex.dispose(); this.causticGeo.dispose(); for (const m of this.causticMats) m.dispose(); this.shadowGeo.dispose(); this.shelfGeo.dispose();
     this.shelfMat.dispose();
+    this.bubbleDriver.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

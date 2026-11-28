@@ -53,7 +53,13 @@ export class Hud {
 
   setLevel(label: string): void { this.level.textContent = label; }
   setMoves(n: number, limit?: number): void { this.moves.textContent = `${t('moves')}: ${n}${limit !== undefined ? ` / ${limit}` : ''}`; this.moves.classList.toggle('warn', limit !== undefined && limit - n <= 3); }
-  setCurrencies(coins: number, rare: number): void { this.cur.innerHTML = `${COIN} ${coins} &nbsp; ${GEM} ${rare}`; }
+  setCurrencies(coins: number, rare: number): void {
+    this.cur.innerHTML = `<div class="top-pill">${COIN} <span>${coins}</span></div><div class="top-pill">${GEM} <span>${rare}</span></div>`;
+    this.cur.style.background = 'transparent';
+    this.cur.style.display = 'flex';
+    this.cur.style.gap = '8px';
+    this.cur.style.padding = '0';
+  }
 
   /** Запас бонуса; если он пуст и идёт восстановление — вместо названия показываем обратный отсчёт. */
   setBonus(key: BonusKey, count: number, regenText: string | null): void {

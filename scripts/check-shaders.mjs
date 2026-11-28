@@ -5,6 +5,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_PATH ?? 'playwright');
 
 const sh = await import('../src/render/shaders.ts');
+const neck = await import('../src/render/fx/neck.ts');
 const jobs = [
   { name: 'GLASS', vs: sh.GLASS_VS, fs: sh.GLASS_FS },
   { name: 'LIQUID', vs: sh.LIQ_VS, fs: sh.LIQ_FS },
@@ -13,6 +14,12 @@ const jobs = [
   { name: 'BASE', vs: sh.BASE_VS, fs: sh.BASE_FS },
   { name: 'CORK', vs: sh.CORK_VS, fs: sh.CORK_FS },
   { name: 'SHELF', vs: sh.SHELF_VS, fs: sh.SHELF_FS },
+  // варианты сборки по флагам визуальных модулей (src/render/fx): все включены / все выключены / по одному
+  { name: 'LIQUID(all fx off)', vs: sh.LIQ_VS, fs: sh.buildLiquidFS({ separators: false, bubbles: false, neck: false, marks: false }) },
+  { name: 'LIQUID(only separators)', vs: sh.LIQ_VS, fs: sh.buildLiquidFS({ separators: true, bubbles: false, neck: false, marks: false }) },
+  { name: 'LIQUID(only bubbles)', vs: sh.LIQ_VS, fs: sh.buildLiquidFS({ separators: false, bubbles: true, neck: false, marks: false }) },
+  { name: 'GLASS(marks off)', vs: sh.buildGlassVS(false), fs: sh.buildGlassFS(false) },
+  { name: 'NECK (устье: стенка + ободок)', vs: neck.NECK_VS(), fs: neck.NECK_FS() },
 ];
 // струя и частицы (без интерполяции) читаем из исходников
 for (const f of ['src/render/stream.ts', 'src/render/particles.ts']) {

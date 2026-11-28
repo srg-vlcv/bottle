@@ -15,6 +15,7 @@ import { getLang, t } from '../services/i18n';
 import type { CatalogItem, LeaderEntry } from '../services/yandexSdk';
 import { bonusLabel, chestIcon, rewardLabel } from './rewards';
 import { COIN, GEM, button, el, modal, starsHtml } from './dom';
+import { ICON } from './icons';
 
 const CATS: FreePlayCategory[] = ['easy', 'medium', 'hard', 'expert'];
 
@@ -28,22 +29,59 @@ export interface MenuCtx {
 
 export function buildMenu(c: MenuCtx): HTMLElement {
   const s = el('div', 'screen menu');
-  const cur = el('div', 'pill menu-cur', `${COIN} ${c.save.coins} &nbsp; ${GEM} ${c.save.rare}`);
+
+  const topBar = el('div', 'menu-cur-bar');
+  const coinPill = el('div', 'top-pill', `${COIN} <span>${c.save.coins}</span> <span class="add">+</span>`);
+  const gemPill = el('div', 'top-pill', `${GEM} <span>${c.save.rare}</span>`);
+  topBar.append(coinPill, gemPill);
+
   const title = el('div', 'game-title');
-  title.append(el('div', 'logo', t('title')), el('div', 'sub', t('subtitle')));
+  const flask = el('div', 'flask-logo', ICON.brandFlask);
+  const titleWrap = el('div', 'title-wrap');
+  const logo = el('div', 'logo', t('title'));
+  const sub = el('div', 'sub', t('subtitle'));
+  const orbit = el('div', 'title-orbit');
+  titleWrap.append(logo, sub, orbit);
+  title.append(flask, titleWrap);
+
   const list = el('div', 'menu-list');
-  const pair = el('div', 'menu-pair');
-  pair.append(button(t('chapters'), c.onChapters, 'big-btn blue'), button(t('freePlay'), c.onFree, 'big-btn blue'));
-  list.append(button(c.hasProgress ? t('continue') : t('play'), c.onPlay, 'big-btn green'), pair);
-  const row = el('div', 'menu-row');
-  const mini = (label: string, fn: () => void, dot = false): HTMLElement => {
-    const b = el('button', 'small-btn', `<span>${label}</span>${dot ? '<i class="dot"></i>' : ''}`);
-    b.addEventListener('click', fn); return b;
+  const actions = el('div', 'menu-actions');
+
+  const playBtn = el('button', 'play-btn');
+  playBtn.innerHTML = `<span class="play-chip">${ICON.play}</span><span class="play-text">${t('play').toUpperCase()}</span><span class="play-tail">››</span>`;
+  playBtn.addEventListener('click', c.onChapters);
+
+  const contBtn = el('button', `continue-btn${c.hasProgress ? '' : ' off'}`);
+  contBtn.innerHTML = `<span class="continue-kicker">${t('continue')}</span><span class="continue-sub">${t('chapters')}</span>`;
+  if (c.hasProgress) contBtn.addEventListener('click', c.onPlay);
+
+  actions.append(playBtn, contBtn);
+
+  const freeBtn = el('button', 'free-btn');
+  freeBtn.innerHTML = `<span class="ico">${ICON.controller}</span><span class="free-main">${t('freePlay')}</span>`;
+  freeBtn.addEventListener('click', c.onFree);
+
+  const rewardsFn = (): void => {
+    if (c.dailyReady) c.onDaily();
+    else if (c.eventReady) c.onEvent();
+    else c.onAchievements();
   };
-  row.append(mini(t('shop'), c.onShop), mini(t('daily'), c.onDaily, c.dailyReady), mini(t('event'), c.onEvent, c.eventReady),
-    mini(t('achievements'), c.onAchievements), mini(t('rating'), c.onRating));
-  list.append(row, button(t('settings'), c.onSettings, 'big-btn ghost'));
-  s.append(cur, title, list);
+
+  const grid = el('div', 'menu-grid');
+  const mkBtn = (label: string, ico: string, fn: () => void, dot = false): HTMLElement => {
+    const b = el('button', 'menu-btn', `<span class="ico">${ico}</span><span class="txt">${label}</span>${dot ? '<i class="dot"></i>' : ''}`);
+    b.addEventListener('click', fn);
+    return b;
+  };
+  grid.append(
+    mkBtn(t('shop'), ICON.cart, c.onShop),
+    mkBtn(t('rewardsHub'), ICON.rewards, rewardsFn, c.dailyReady || c.eventReady),
+    mkBtn(t('settings'), ICON.settings, c.onSettings),
+    mkBtn(t('rating'), ICON.chart, c.onRating),
+  );
+
+  list.append(actions, freeBtn, grid);
+  s.append(topBar, title, list);
   return s;
 }
 
@@ -53,14 +91,23 @@ export function buildSplash(c: { onStart(): void; loadMs?: number }): HTMLElemen
   const ms = c.loadMs ?? 900;
   const s = el('div', 'screen menu splash');
   s.style.setProperty('--dur', `${ms}ms`);
-  const title = el('div', 'game-title'); title.append(el('div', 'logo', t('title')), el('div', 'sub', t('subtitle')));
+
+  const title = el('div', 'game-title');
+  const flask = el('div', 'flask-logo', ICON.brandFlask);
+  const titleWrap = el('div', 'title-wrap');
+  titleWrap.append(el('div', 'logo', t('title')), el('div', 'sub', t('subtitle')), el('div', 'title-orbit'));
+  title.append(flask, titleWrap);
+
   const list = el('div', 'menu-list');
   const bar = el('div', 'loadbar', '<i></i>');
-  const start = button(t('start'), c.onStart, 'big-btn green start');
+  const start = el('button', 'play-btn');
+  start.innerHTML = `<span class="play-chip">${ICON.play}</span><span class="play-text">${t('start').toUpperCase()}</span><span class="play-tail">››</span>`;
+  start.addEventListener('click', c.onStart);
   start.style.display = 'none';
+
   list.append(bar, start);
   s.append(title, list);
-  window.setTimeout(() => { bar.style.display = 'none'; start.style.display = ''; }, ms);
+  window.setTimeout(() => { bar.style.display = 'none'; start.style.display = 'flex'; }, ms);
   return s;
 }
 
@@ -156,7 +203,7 @@ const toggle = (label: string, on: boolean, fn: (v: boolean) => void): HTMLEleme
   row.append(sw); return row;
 };
 
-export interface SettingsCtx { save: Save; onLang(l: 'ru' | 'en'): void; onSound(v: boolean): void; onMusic(v: boolean): void; onColorblind(v: boolean): void; onVibration(v: boolean): void; lang: 'ru' | 'en' }
+export interface SettingsCtx { save: Save; onLang(l: 'ru' | 'en'): void; onSound(v: boolean): void; onMusic(v: boolean): void; onColorblind(v: boolean): void; onVibration(v: boolean): void; onBubbles(v: 'off' | 'low' | 'normal'): void; lang: 'ru' | 'en' }
 
 export function showSettings(root: HTMLElement, c: SettingsCtx, onClose: () => void): void {
   modal(root, (card, close) => {
@@ -169,11 +216,21 @@ export function showSettings(root: HTMLElement, c: SettingsCtx, onClose: () => v
       seg.append(b);
     }
     langRow.append(seg);
+    // плотность пузырьков: применяется сразу, окно не закрывается
+    const bubRow = el('div', 'set-row'); bubRow.append(el('span', '', t('bubbles')));
+    const bubSeg = el('div', 'seg');
+    for (const [v, key] of [['off', 'bubblesOff'], ['low', 'bubblesLow'], ['normal', 'bubblesNormal']] as const) {
+      const b = el('button', v === c.save.settings.bubbles ? 'on' : '', t(key));
+      b.addEventListener('click', () => { for (const x of bubSeg.children) x.classList.remove('on'); b.classList.add('on'); c.onBubbles(v); });
+      bubSeg.append(b);
+    }
+    bubRow.append(bubSeg);
     card.append(langRow,
       toggle(t('sound'), c.save.settings.sound, c.onSound),
       toggle(t('music'), c.save.settings.music, c.onMusic),
       toggle(t('vibration'), c.save.settings.vibration, c.onVibration),
       toggle(t('colorblind'), c.save.settings.colorblind, c.onColorblind),
+      bubRow,
       button(t('close'), () => { close(); onClose(); }));
   });
 }

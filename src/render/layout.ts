@@ -6,8 +6,9 @@ export interface LayoutParams { spacing: number; rowGap: number; bottleH: number
 
 export function viewHeightFor(rows: number, perRow: number, aspect: number, p: LayoutParams): number {
   const contentW = perRow * p.spacing + 0.8;
-  const contentH = ((rows - 1) * p.rowGap + p.bottleH + 0.6) * Math.cos(p.elev) + Math.sin(p.elev);
-  return Math.max(contentH / 0.8, contentW / aspect / 0.94); // 0.8 — доля высоты между панелями, 0.94 — доля ширины
+  const pourHead = p.bottleH * 0.85;  // запас под анимацию переливания
+  const contentH = ((rows - 1) * p.rowGap + p.bottleH + pourHead + 0.6) * Math.cos(p.elev) + Math.sin(p.elev);
+  return Math.max(contentH / 0.84, contentW / aspect / 0.94); // 0.84 — доля высоты (HUD занимает 16%)
 }
 
 export function chooseLayout(n: number, aspect: number, p: LayoutParams): [rows: number, perRow: number] {

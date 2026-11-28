@@ -1,19 +1,29 @@
 import { B, INNER_TOP_Y, MAX_SEGS, innerRadiusGlsl } from './bottleProfile';
+import { FX, type FxModule } from './fx/config';
+import { separatorsGlsl } from './fx/separators';
+import { BUBBLES_APPLY, bubblesGlsl } from './fx/bubbles';
+import { MARKS_APPLY, marksGlsl } from './fx/marks';
 
 /** GLSL-шейдеры бутылки (чистые строки: их компилирует и игра, и скрипты проверки/превью). */
 const GLASS_SH0 = B.BODY_TOP.toFixed(3);   // плечо: начало
-const GLASS_SH1 = (2.62).toFixed(3);        // плечо: конец
-const NECK_Y = (2.74).toFixed(3);
+const SH_END = FX.enabled.neck ? FX.neck.shoulderTo - 0.08 : 2.62;
+const GLASS_SH1 = SH_END.toFixed(3);        // плечо: конец
+const NECK_Y = (SH_END + 0.12).toFixed(3);
 
 // ---------------------------------------------------------------- стекло
-export const GLASS_VS = /* glsl */ `
-varying vec3 vN; varying float vY;
-void main(){ vN = normalize(normalMatrix * normal); vY = position.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+export function buildGlassVS(marks: boolean = FX.enabled.marks): string {
+  return /* glsl */ `
+varying vec3 vN; varying float vY;${marks ? ' varying float vLx;' : ''}
+void main(){ vN = normalize(normalMatrix * normal); vY = position.y;${marks ? ' vLx = normal.x;' : ''} gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+}
+export const GLASS_VS = buildGlassVS();
 
 // Стекло как на эталоне: почти прозрачное, тонкий яркий контур, широкие вертикальные блики на стенках, блик на плече,
 // толстое дно и закатанный ободок, проход блика при заполнении.
-export const GLASS_FS = /* glsl */ `
+export function buildGlassFS(marks: boolean = FX.enabled.marks): string {
+  return /* glsl */ `
 uniform vec3 uTint; uniform float uBack; uniform float uSweep; varying vec3 vN; varying float vY;
+${marks ? marksGlsl() : ''}
 void main(){
   vec3 n = normalize(vN); if (uBack > 0.5) n = -n;
   float ang = 1.0 - abs(n.z);
@@ -26,9 +36,9 @@ void main(){
   float sR = smoothstep(0.40, 0.52, n.x) * (1.0 - smoothstep(0.64, 0.78, n.x));       // широкая полоса справа
   float sL = smoothstep(-0.74, -0.64, n.x) * (1.0 - smoothstep(-0.54, -0.42, n.x));   // полоса слева
   float edge = smoothstep(0.90, 0.985, abs(n.x));                                    // яркая кромка
-  float shoulder = smoothstep(${GLASS_SH0}, ${(B.BODY_TOP + 0.12).toFixed(3)}, vY) * (1.0 - smoothstep(${(2.62 - 0.04).toFixed(3)}, ${(2.62 + 0.1).toFixed(3)}, vY));
+  float shoulder = smoothstep(${GLASS_SH0}, ${(B.BODY_TOP + 0.12).toFixed(3)}, vY) * (1.0 - smoothstep(${(SH_END - 0.04).toFixed(3)}, ${(SH_END + 0.1).toFixed(3)}, vY));
   float base = 1.0 - smoothstep(0.0, 0.34, vY);                                       // толстое дно
-  float lipZone = smoothstep(${NECK_Y}, ${(2.74 + 0.12).toFixed(3)}, vY);
+  float lipZone = smoothstep(${NECK_Y}, ${(SH_END + 0.24).toFixed(3)}, vY);
   // дисперсия на кромке: слева холодная, справа тёплая; мелкие «искры» на плече, у дна и на стенке
   vec3 fringe = mix(vec3(0.55, 0.85, 1.0), vec3(1.0, 0.86, 0.7), step(0.0, n.x));
   float glints = smoothstep(0.05, 0.0, length(vec2((n.x - 0.6) * 0.9, vY - 2.3))) + smoothstep(0.04, 0.0, length(vec2((n.x - 0.56) * 0.9, vY - 0.55)))
@@ -39,10 +49,12 @@ void main(){
   float a = 0.04 + haze * 0.14 + line * 0.7 + (sR * 0.95 + sL * 0.65) * fadeY * 0.55 + edge * 0.55 + shoulder * 0.08 + base * 0.26 + lipZone * 0.22 + glints * 0.7;
   float band = uSweep >= 0.0 ? smoothstep(0.16, 0.0, abs((vY * 0.28 + n.x * 0.55) - (uSweep * 2.2 - 0.5))) : 0.0;
   col += band * 0.9; a += band * 0.6;
-  if (uBack > 0.5) { col *= 0.78; a *= 0.7; }
+${marks ? MARKS_APPLY : ''}  if (uBack > 0.5) { col *= 0.78; a *= 0.7; }
   gl_FragColor = vec4(col, clamp(a, 0.0, 0.95));
   #include <colorspace_fragment>
 }`;
+}
+export const GLASS_FS = buildGlassFS();
 
 // Ободок горлышка: стекло здесь толще и плотнее — меньше просвета, зеленоватый оттенок на кромке, яркие блики от окна и неба.
 export const LIP_VS = /* glsl */ `
@@ -91,12 +103,15 @@ void main(){ vLocal = position; vN = normalize(normalMatrix * normal); gl_Positi
 // Поверхность горизонтальна в МИРОВЫХ координатах: плоскость задаётся через uUp (мировая «вверх» в локальных координатах,
 // с учётом плеска). Пороги слоёв — вдоль оси бутылки, умножаются на uUp.y (для цилиндра это сохраняет объём).
 // Край плоскости сглаживается через alpha-to-coverage (без «лесенки»), внутри — пузырьки и узоры для дальтоников.
-export const LIQ_FS = /* glsl */ `
+export function buildLiquidFS(on: Record<FxModule, boolean> = FX.enabled): string {
+  const sep = on.separators, hasBub = on.bubbles;
+  const blend = (sep ? FX.separators.blend : 0.035).toFixed(4);
+  return /* glsl */ `
 uniform vec3 uColors[${MAX_SEGS}]; uniform float uTop[${MAX_SEGS}]; uniform float uIds[${MAX_SEGS}]; uniform int uCount;
 uniform float uHid[${MAX_SEGS}]; uniform sampler2D uQ;
 uniform vec3 uUp; uniform float uBottomY; uniform float uTime; uniform float uGlow; uniform float uCB; uniform vec3 uBubble;
 varying vec3 vLocal; varying vec3 vN;
-
+${sep ? separatorsGlsl() : ''}${hasBub ? bubblesGlsl() : ''}
 float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
 float bubbleLayer(vec2 p, float scale, float speed, float t, float seed){
@@ -132,9 +147,10 @@ float pattern(vec2 p, float id){
 }
 
 void main(){
-  if (uCount == 0) discard;
   float k = max(uUp.y, 0.05);
   float h = dot(vLocal - vec3(0.0, uBottomY, 0.0), uUp);
+  float hPx = fwidth(h);                                           // размер пикселя по высоте — считаем до discard (производные)
+  if (uCount == 0) discard;
   float total = uTop[uCount - 1] * k;
   float edgeA = 1.0 - smoothstep(total - 0.007, total + 0.007, h);
   if (edgeA < 0.02) discard;
@@ -144,7 +160,7 @@ void main(){
   for (int i = 1; i < ${MAX_SEGS}; i++) {
     if (i >= uCount) break;
     float b = uTop[i - 1] * k;
-    float m = smoothstep(b - 0.035, b + 0.035, h);
+    float m = smoothstep(b - ${blend}, b + ${blend}, h);
     col = mix(col, uColors[i], m);
     if (m > 0.5) { pid = uIds[i]; hid = uHid[i]; lo = b; hi = uTop[i] * k; }
   }
@@ -165,12 +181,12 @@ void main(){
   float specR = smoothstep(0.42, 0.52, n.x) * (1.0 - smoothstep(0.62, 0.74, n.x));
   float specL = smoothstep(-0.72, -0.62, n.x) * (1.0 - smoothstep(-0.52, -0.40, n.x));
   col += vec3(1.0) * (specR * 0.26 + specL * 0.18) * (gl_FrontFacing ? 1.0 : 0.0);
-  // тонкая светлая линия на границах слоёв (мениск)
+${sep ? '' : `  // тонкая светлая линия на границах слоёв (мениск); при включённых разделителях эту роль играет модуль разделителей
   for (int i = 0; i < ${MAX_SEGS}; i++) {
     if (i >= uCount - 1) break;
     col += vec3(0.9) * (1.0 - smoothstep(0.0, 0.018, abs(h - uTop[i] * k))) * 0.2;
   }
-  if (hid > 0.5) {
+`}  if (hid > 0.5) {
     // загадочный слой «?»: тёмная фиолетовая дымка с мерцанием и знаком вопроса на лицевой стороне
     float shimmer = 0.5 + 0.5 * sin(vLocal.y * 9.0 + uTime * 1.6 + vLocal.x * 5.0);
     col = vec3(0.13, 0.11, 0.25) * (0.85 + 0.3 * g) * (0.68 + 0.52 * nl) + vec3(0.06, 0.04, 0.13) * shimmer;
@@ -180,21 +196,23 @@ void main(){
   }
   if (!gl_FrontFacing) col *= 0.8;
 
-  vec3 rgt = normalize(vec3(uUp.y, -uUp.x, 0.0001));
+${hasBub ? BUBBLES_APPLY : `  vec3 rgt = normalize(vec3(uUp.y, -uUp.x, 0.0001));
   vec2 pw = vec2(dot(vLocal, rgt), dot(vLocal, uUp));      // координаты в «мировой» плоскости: пузырьки поднимаются вертикально
   float bub = bubbleLayer(pw, 6.0, 0.45, uTime, 0.0) + 0.8 * bubbleLayer(pw, 10.0, 0.7, uTime, 1.0);
   bub *= smoothstep(0.0, 0.14, total - h) * (1.0 - step(0.5, hid));                 // у поверхности «лопаются»
   col = mix(col, uBubble, clamp(bub, 0.0, 1.0) * 0.55);
-
+`}
   if (uCB > 0.5) {
     float m = pattern(vLocal.xy * 1.7, pid);
     float lum = dot(col, vec3(0.3, 0.59, 0.11));
     col = mix(col, lum > 0.3 ? col * 0.38 : col * 1.9 + 0.12, m * 0.7);
   }
-  col += col * uGlow;
+${sep ? '  col = applySeparators(col, h, hPx, k, total);                 // разделители — после узоров дальтоников и пузырьков\n' : ''}  col += col * uGlow;
   gl_FragColor = vec4(col, edgeA);
   #include <colorspace_fragment>
 }`;
+}
+export const LIQ_FS = buildLiquidFS();
 
 // Поверхность жидкости (эллипс при взгляде сверху-сбоку): плоский квадрат в плоскости уровня, обрезанный по сечению бутылки.
 export const CAP_VS = /* glsl */ `
@@ -239,28 +257,29 @@ void main(){
 }`;
 
 
-// Полка: процедурное дерево (волокна, мелкая крапинка), верхняя грань светлее, светлая кромка спереди.
+// Полка (подставка): темный пластик/металл с неоновой полосой.
 export const SHELF_VS = /* glsl */ `
 varying vec3 vW; varying vec3 vN; varying vec3 vO;
 void main(){ vO = position; vW = (modelMatrix * vec4(position, 1.0)).xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
 export const SHELF_FS = /* glsl */ `
 uniform vec3 uColor; varying vec3 vW; varying vec3 vN; varying vec3 vO;
-float h2(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void main(){
-  float warp = sin(vW.x * 1.7) * 1.6 + sin(vW.x * 5.3 + vW.z) * 0.5;
-  float grain = sin(vW.z * 38.0 + warp + h2(floor(vec2(vW.x * 0.6, vW.z * 2.0))) * 6.28) * 0.5 + 0.5;
-  float ring = smoothstep(0.7, 1.0, sin(vW.z * 9.0 + warp * 2.0 + vW.x * 0.9) * 0.5 + 0.5);
-  float fine = h2(floor(vec2(vW.x * 70.0, vW.z * 18.0)));
-  float board = floor(vW.x * 0.34);
-  float tone = 0.9 + 0.16 * h2(vec2(board, 1.7));                      // доски чуть отличаются по тону
-  float seam = 1.0 - smoothstep(0.0, 0.025, abs(fract(vW.x * 0.34) - 0.0));
-  vec3 c = uColor * tone * (0.74 + 0.2 * grain + 0.1 * ring + 0.05 * fine);
-  float top = clamp(vN.y, 0.0, 1.0), front = clamp(vN.z, 0.0, 1.0);
-  c *= 0.5 + 0.78 * top + 0.1 * front;
-  c *= 1.0 - 0.35 * seam;
-  c += vec3(0.1, 0.085, 0.06) * smoothstep(0.55, 1.0, 0.5 + 0.5 * sin(vW.x * 0.55 + 0.6)) * top; // мягкий блик света
-  float lip = smoothstep(0.36, 0.5, abs(vO.z)) * top;                    // светлая кромка верхней грани
-  c += vec3(0.12, 0.1, 0.07) * lip;
+  float top = clamp(vN.y, 0.0, 1.0);
+  float side = 1.0 - top;
+  vec3 base = vec3(0.05, 0.06, 0.12); // темно-синий металлик
+  
+  // Неоновая полоса по периметру (на боковой грани)
+  float neonY = vO.y; // vO.y идет от -0.5 до 0.5 в BoxGeometry
+  float neon = smoothstep(0.08, 0.0, abs(neonY - 0.0)) * side;
+  vec3 neonCol = vec3(0.0, 0.8, 1.0); // Cyan neon
+  
+  vec3 c = mix(base, neonCol * 2.0, neon);
+  c *= 0.8 + 0.4 * top; // верх чуть светлее
+  
+  // Блик на верхней грани
+  float spec = pow(max(dot(vN, normalize(vec3(0.0, 1.0, 0.5))), 0.0), 32.0);
+  c += vec3(0.2, 0.4, 0.5) * spec * top;
+  
   gl_FragColor = vec4(c, 1.0);
   #include <colorspace_fragment>
 }`;

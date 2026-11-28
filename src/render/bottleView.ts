@@ -1,10 +1,15 @@
 import {
-  BackSide, CanvasTexture, CircleGeometry, Color, CylinderGeometry, DoubleSide, Group, LatheGeometry, Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry,
+  BackSide, BufferGeometry, CanvasTexture, CircleGeometry, Color, CylinderGeometry, DoubleSide, Group, LatheGeometry, Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry,
   ShaderMaterial, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import type { Seg } from '../core/segments';
-import { B, INNER, LIP_R, LIP_TUBE, MAX_SEGS, OUTER, smoothProfile } from './bottleProfile';
-import { BASE_FS, BASE_VS, CAP_FS, CAP_VS, CORK_FS, CORK_VS, GLASS_FS, GLASS_VS, LIP_FS, LIP_VS, LIQ_FS, LIQ_VS } from './shaders';
+import { B, INNER, LIP_R, LIP_TUBE, MAX_SEGS, OUTER, OUTER_LEGACY, smoothProfile } from './bottleProfile';
+import { BASE_FS, BASE_VS, CAP_FS, CAP_VS, CORK_FS, CORK_VS, buildGlassFS, buildGlassVS, LIP_FS, LIP_VS, LIQ_VS, buildLiquidFS } from './shaders';
+import { FX } from './fx/config';
+import { separatorUniforms } from './fx/separators';
+import { createNeckMesh } from './fx/neck';
+import { marksDim, marksUniforms } from './fx/marks';
+import { BubbleDriver, bubbleClockOffset, bubbleUniforms } from './fx/bubbles';
 
 export { B, MAX_SEGS } from './bottleProfile';
 
@@ -37,6 +42,8 @@ export class BottleView {
   private readonly glass: Mesh<LatheGeometry, ShaderMaterial>;
   private readonly glassBack: Mesh<LatheGeometry, ShaderMaterial>;
   private readonly lip: Mesh<TorusGeometry, ShaderMaterial>;
+  /** Устье (задача 3): внутренняя стенка + ободок одним мешем; заменяет lip при включённом модуле. */
+  private readonly neck: Mesh<BufferGeometry, ShaderMaterial> | null;
   private readonly base: Mesh<CircleGeometry, ShaderMaterial>;
   readonly hit: Mesh;
   private readonly colors = Array.from({ length: MAX_SEGS }, () => new Color());
@@ -59,7 +66,10 @@ export class BottleView {
   /** Дополнительное свечение (подсказка), суммируется с glow. */
   extraGlow = 0;
 
-  constructor(readonly index: number, readonly cap_: number, private palette: Color[], tint: string, bubble = '#ffffff') {
+  private bubbleT = 0;
+
+  constructor(readonly index: number, readonly cap_: number, private palette: Color[], tint: string, bubble = '#ffffff', private readonly bubbles: BubbleDriver | null = null) {
+    this.bubbleT = bubbleClockOffset(index);
     this.layerLen = (B.FILL_TOP - B.BOTTOM) / cap_;
     this.tilt.position.set(0, B.H, 0);
     this.body.position.set(0, -B.H, 0);
@@ -67,10 +77,12 @@ export class BottleView {
     this.tilt.add(this.body);
 
     this.liquid = new Mesh(lathe(INNER), new ShaderMaterial({
-      vertexShader: LIQ_VS, fragmentShader: LIQ_FS, side: DoubleSide, alphaToCoverage: true,
+      vertexShader: LIQ_VS, fragmentShader: buildLiquidFS(FX.enabled), side: DoubleSide, alphaToCoverage: true,
       uniforms: {
         uColors: { value: this.colors }, uTop: { value: this.tops }, uIds: { value: this.ids }, uHid: { value: this.hid }, uQ: { value: questionTexture() }, uCount: { value: 0 },
         uUp: { value: new Vector3(0, 1, 0) }, uBottomY: { value: B.BOTTOM }, uTime: { value: 0 }, uGlow: { value: 0 }, uCB: { value: 0 }, uBubble: { value: new Color(bubble) },
+        ...(FX.enabled.separators ? separatorUniforms(this.layerLen) : {}),
+        ...(FX.enabled.bubbles ? bubbleUniforms(index) : {}),
       },
     }));
     this.liquid.renderOrder = 1;
@@ -88,10 +100,10 @@ export class BottleView {
     this.cap.frustumCulled = false;
     this.cap.visible = false;
 
-    const outer = lathe(OUTER);
+    const outer = lathe(FX.enabled.neck ? OUTER : OUTER_LEGACY);
     const mkGlass = (back: boolean) => new ShaderMaterial({
-      vertexShader: GLASS_VS, fragmentShader: GLASS_FS, transparent: true, depthWrite: false, side: back ? BackSide : 0,
-      uniforms: { uTint: { value: new Color(tint) }, uBack: { value: back ? 1 : 0 }, uSweep: { value: -1 } },
+      vertexShader: buildGlassVS(FX.enabled.marks), fragmentShader: buildGlassFS(FX.enabled.marks), transparent: true, depthWrite: false, side: back ? BackSide : 0,
+      uniforms: { uTint: { value: new Color(tint) }, uBack: { value: back ? 1 : 0 }, uSweep: { value: -1 }, ...(FX.enabled.marks ? marksUniforms(cap_, this.layerLen) : {}) },
     });
     this.glassBack = new Mesh(outer, mkGlass(true));
     this.glassBack.renderOrder = 1.5;
@@ -115,7 +127,8 @@ export class BottleView {
     }));
     this.base.rotation.x = -Math.PI / 2; this.base.position.set(0, B.BOTTOM - 0.02, 0); this.base.renderOrder = 1.8;
 
-    this.body.add(this.liquid, this.cap, this.glassBack, this.base, this.glass, this.lip, this.cork);
+    this.neck = FX.enabled.neck ? createNeckMesh(tint) : null;
+    this.body.add(this.liquid, this.cap, this.glassBack, this.base, this.glass, this.neck ?? this.lip, this.cork);
 
     this.hit = new Mesh(new CylinderGeometry(B.R * 1.2, B.R * 1.2, B.H * 1.05), new MeshBasicMaterial({ visible: false }));
     this.hit.position.set(0, B.H / 2, 0);
@@ -157,7 +170,8 @@ export class BottleView {
   }
 
   /** Вызывать каждый кадр после обновления позиций. */
-  update(dt: number, time: number): void {
+  /** visible — бутылка в кадре камеры: вне кадра часы пузырьков стоят (и не тратится работа на обновление). */
+  update(dt: number, time: number, _visible = true): void {
     this.root.updateMatrixWorld(true);
     const d = Math.max(dt, 1e-3);
     const x = this.root.position.x, y = this.root.position.y;
@@ -176,9 +190,19 @@ export class BottleView {
 
     const u = this.liquid.material.uniforms;
     (u.uUp!.value as Vector3).copy(this.up);
+    if (this.neck) this.neck.material.uniforms.uUpY!.value = this.up.y;
     u.uTime!.value = time;
+    if (this.bubbles && u.uBubN) {
+      const bubN = this.count > 0 ? this.bubbles.count : 0;
+      u.uBubN.value = bubN;
+      // Время идёт всегда (кроме фона — там loop не запускается): не нужно отслеживать видимость на уровне бутылки
+      if (bubN > 0) this.bubbleT += dt;
+      u.uBubT!.value = this.bubbleT;
+    }
     const glow = this.glow + this.extraGlow + this.lockedDim;
     u.uGlow!.value = glow;
+    const gu = this.glass.material.uniforms;
+    if (gu.uMarkDim) gu.uMarkDim.value = marksDim(glow);   // риски гаснут под подсветкой, чтобы не спорить со свечением
 
     // поверхность: плоскость через точку оси на высоте уровня, нормаль = «вверх»
     this.ripple = Math.max(this.rippleIn, this.ripple * Math.pow(0.03, d)); this.rippleIn = 0;
@@ -202,6 +226,7 @@ export class BottleView {
     this.cap.geometry.dispose(); this.cap.material.dispose();
     this.glass.geometry.dispose(); this.glass.material.dispose(); this.glassBack.material.dispose();
     this.lip.geometry.dispose(); this.lip.material.dispose();
+    if (this.neck) { this.neck.geometry.dispose(); this.neck.material.dispose(); }
     this.base.geometry.dispose(); this.base.material.dispose();
     this.cork.geometry.dispose(); (this.cork.material as ShaderMaterial).dispose();
     this.hit.geometry.dispose(); (this.hit.material as MeshBasicMaterial).dispose();

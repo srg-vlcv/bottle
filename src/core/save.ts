@@ -19,7 +19,7 @@ export interface SaveV1 {
   event: { day: number; done: boolean };
   adCooldown: { nextAvailableAt: number; lastKnownTime: number };
   daily: { streak: number; lastClaimDay: number };
-  settings: { lang: 'ru' | 'en' | null; sound: boolean; music: boolean; colorblind: boolean; vibration: boolean };
+  settings: { lang: 'ru' | 'en' | null; sound: boolean; music: boolean; colorblind: boolean; vibration: boolean; /** Плотность пузырьков в жидкости (только визуал). */ bubbles: 'off' | 'low' | 'normal' };
   processedPurchases: string[]; // идемпотентность платежей
   lastLevel: string | null; // для кнопки «Продолжить»
   /** Время (мс) последнего начисления восстанавливаемого бонуса; 0 = таймер не запущен. */
@@ -42,7 +42,7 @@ export function defaultSave(): Save {
     event: { day: -1, done: false },
     adCooldown: { nextAvailableAt: 0, lastKnownTime: 0 },
     daily: { streak: 0, lastClaimDay: -1 },
-    settings: { lang: null, sound: true, music: true, colorblind: false, vibration: true },
+    settings: { lang: null, sound: true, music: true, colorblind: false, vibration: true, bubbles: 'normal' },
     processedPurchases: [], lastLevel: null,
     regen: { undo: 0, hint: 0 }, adStep: 0, seenDialogs: [], chests: { wood: 0, silver: 0, gold: 0 }, session: null,
   };
